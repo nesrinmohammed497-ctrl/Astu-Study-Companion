@@ -4,7 +4,9 @@ import os
 from dotenv import load_dotenv
 from google import genai
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, UploadFile, File
+from llama_index.core import SimpleDirectoryReader
+import uuid
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -158,4 +160,77 @@ ANSWER:
         raise HTTPException(
             status_code=500,
             detail=f"Failed to generate answer: {str(error)}"
+        )
+
+# STEP 8: Upload study documents
+@app.post("/upload")
+async def upload_document(file: UploadFile = File(...)):
+
+    filename = file.filename or ""
+    extension = os.path.splitext(filename)[1].lower()
+
+    # Allow only PDF and TXT files
+    if extension not in [".pdf", ".txt"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Only PDF and TXT files are supported."
+        )
+
+    contents = await file.read()
+
+    if not contents:
+        raise HTTPException(
+            status_code=400,
+            detail="The uploaded file is empty."
+        )
+
+    if len(contents) > 20 * 1024 * 1024:
+        raise HTTPException(
+            status_code=400,
+            detail="File size must not exceed 20 MB."
+        )
+
+    os.makedirs("data", exist_ok=True)
+
+    # Create a unique filename
+    original_name = os.path.basename(filename)
+    saved_name = f"{uuid.uuid4().hex}_{original_name}"
+    file_path = os.path.join("data", saved_name)
+
+    try:
+        # Save uploaded file
+        with open(file_path, "wb") as f:
+            f.write(contents)
+
+        # Read the document
+        documents = SimpleDirectoryReader(
+            input_files=[file_path]
+        ).load_data()
+
+        if not documents:
+            raise ValueError("No readable content found.")
+
+        # Add document to existing index
+        for document in documents:
+            index.insert(document)
+
+        # Save updated index
+        index.storage_context.persist(
+            persist_dir="storage"
+        )
+
+        return {
+            "message": "Document uploaded and indexed successfully!",
+            "filename": original_name,
+            "documents_processed": len(documents)
+        }
+
+    except Exception as error:
+
+        if os.path.exists(file_path):
+            os.remove(file_path)
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"Document processing failed: {str(error)}"
         )
