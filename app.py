@@ -16,7 +16,9 @@ from llama_index.core import (
 )
 from llama_index.embeddings.huggingface import HuggingFaceEmbedding
 
-
+from fastapi import Depends
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from auth import register_user, login_user, get_user_from_token
 # STEP 1: Load environment variables
 load_dotenv()
 
@@ -234,3 +236,86 @@ async def upload_document(file: UploadFile = File(...)):
             status_code=500,
             detail=f"Document processing failed: {str(error)}"
         )
+
+
+
+
+
+
+
+
+
+
+
+security = HTTPBearer(auto_error=False)
+
+
+class RegisterRequest(BaseModel):
+    username: str
+    password: str
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+def get_current_user(
+    credentials: HTTPAuthorizationCredentials = Depends(security)
+):
+    if not credentials:
+        raise HTTPException(
+            status_code=401,
+            detail="Please log in first."
+        )
+
+    user_id = get_user_from_token(credentials.credentials)
+
+    if user_id is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired session."
+        )
+
+    return user_id
+
+
+@app.post("/register")
+def register(request: RegisterRequest):
+    success, message = register_user(
+        request.username,
+        request.password
+    )
+
+    if not success:
+        raise HTTPException(status_code=400, detail=message)
+
+    return {"message": message}
+
+
+@app.post("/login")
+def login(request: LoginRequest):
+    token = login_user(
+        request.username,
+        request.password
+    )
+
+    if token is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Incorrect username or password."
+        )
+
+    return {
+        "message": "Login successful!",
+        "access_token": token,
+        "token_type": "bearer"
+    }
+
+
+@app.get("/me")
+def get_me(user_id: int = Depends(get_current_user)):
+    return {
+        "message": "You are authenticated!",
+        "user_id": user_id
+    }
