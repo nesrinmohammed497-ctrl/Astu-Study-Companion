@@ -636,6 +636,55 @@ else:
     )
     st.divider()
 
+# DOCUMENT UPLOAD SECTION
+st.sidebar.title("📂 Study Materials")
+
+st.sidebar.write("Upload your lecture notes here.")
+
+uploaded_file = st.sidebar.file_uploader(
+    "Choose a document",
+    type=["pdf", "txt"]
+)
+
+if st.sidebar.button("Upload Document", use_container_width=True):
+
+    if uploaded_file is None:
+        st.sidebar.warning("Please select a document first.")
+
+    else:
+        with st.sidebar.spinner("Uploading and processing..."):
+
+            try:
+                response = requests.post(
+                    "http://127.0.0.1:8000/upload",
+                    files={
+                        "file": (
+                            uploaded_file.name,
+                            uploaded_file.getvalue(),
+                            uploaded_file.type
+                        )
+                    },
+                    timeout=300
+                )
+
+                response.raise_for_status()
+
+                result = response.json()
+
+                st.sidebar.success(result["message"])
+
+                st.sidebar.write(
+                    f"File: {result['filename']}"
+                )
+
+                st.sidebar.write(
+                    f"Documents processed: {result['documents_processed']}"
+                )
+
+            except requests.exceptions.RequestException as error:
+                st.sidebar.error(f"Upload failed: {error}")
+
+
 # ------------------------------------------------------------------
 # DISPLAY MESSAGES
 # ------------------------------------------------------------------
