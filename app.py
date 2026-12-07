@@ -1,0 +1,161 @@
+
+import os
+
+from dotenv import load_dotenv
+from google import genai
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
+from llama_index.core import (
+    StorageContext,
+    load_index_from_storage
+)
+from llama_index.embeddings.huggingface import HuggingFaceEmbedding
+
+
+# STEP 1: Load environment variables
+load_dotenv()
+
+api_key = os.getenv("GEMINI_API_KEY")
+
+if not api_key:
+    raise ValueError("Gemini API key not found!")
+
+client = genai.Client(api_key=api_key)
+
+
+# STEP 2: Initialize FastAPI
+app = FastAPI(
+    title="ASTU Study Companion API",
+    description="RAG-powered study assistant",
+    version="1.0.0"
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# STEP 3: Load the saved RAG index
+embed_model = HuggingFaceEmbedding(
+    model_name="sentence-transformers/all-MiniLM-L6-v2"
+)
+
+if not os.path.exists("storage"):
+    raise RuntimeError(
+        "Storage folder not found. Run update_index.py first."
+    )
+
+storage_context = StorageContext.from_defaults(
+    persist_dir="storage"
+)
+
+index = load_index_from_storage(
+    storage_context,
+    embed_model=embed_model
+)
+
+
+# STEP 4: Define question format
+class Question(BaseModel):
+    question: str
+
+
+# STEP 5: Create home endpoint
+@app.get("/")
+def home():
+    return {
+        "message": "Welcome to ASTU Study Companion API!"
+    }
+
+
+# STEP 6: Create question endpoint
+@app.post("/ask")
+def ask_question(data: Question):
+
+    query = data.question.strip()
+
+    if not query:
+        raise HTTPException(
+            status_code=400,
+            detail="Question cannot be empty."
+        )
+
+    try:
+        retriever = index.as_retriever(
+            similarity_top_k=3
+        )
+
+        results = retriever.retrieve(query)
+
+        if not results:
+            return {
+                "answer": "The study materials do not contain enough information.",
+                "sources": []
+            }
+
+        context = ""
+        sources = []
+
+        for i, result in enumerate(results, start=1):
+
+            filename = result.node.metadata.get(
+                "file_name", "Unknown file"
+            )
+
+            context += (
+                f"\n[Source {i}] File: {filename}\n"
+                f"{result.node.text}\n"
+            )
+
+            sources.append({
+                "source": filename,
+                "text": result.node.text,
+                "similarity": round(result.score, 4)
+                if result.score is not None else None
+            })
+
+        prompt = f"""
+You are ASTU Study Companion.
+
+Answer the student's question using ONLY
+the information in the context.
+
+Rules:
+1. Explain clearly and simply.
+2. Never invent information.
+3. If the context is insufficient, say so.
+4. Cite supporting sources using [Source 1],
+   [Source 2], etc.
+
+CONTEXT:
+{context}
+
+QUESTION:
+{query}
+
+ANSWER:
+"""
+
+        response = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=prompt
+        )
+
+        return {
+            "question": query,
+            "answer": response.text,
+            "sources": sources
+        }
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to generate answer: {str(error)}"
+        )
