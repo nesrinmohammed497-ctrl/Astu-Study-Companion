@@ -1,24 +1,32 @@
 
 import os
+import uuid
 
 from dotenv import load_dotenv
 from google import genai
 
-from fastapi import FastAPI, HTTPException, UploadFile, File
-from llama_index.core import SimpleDirectoryReader
-import uuid
+from fastapi import (
+    FastAPI,
+    HTTPException,
+    UploadFile,
+    File,
+    Depends
+)
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from llama_index.core import (
+    SimpleDirectoryReader,
     StorageContext,
+    VectorStoreIndex,
     load_index_from_storage
 )
 from llama_index.embeddings.huggingface import HuggingFaceEmbedding
 
-from fastapi import Depends
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from auth import register_user, login_user, get_user_from_token
+
+
 # STEP 1: Load environment variables
 load_dotenv()
 
@@ -33,55 +41,157 @@ client = genai.Client(api_key=api_key)
 # STEP 2: Initialize FastAPI
 app = FastAPI(
     title="ASTU Study Companion API",
-    description="RAG-powered study assistant",
+    description="Private RAG-powered study assistant",
     version="1.0.0"
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=["http://localhost:5173", "http://localhost:8501"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
-# STEP 3: Load the saved RAG index
-embed_model = HuggingFaceEmbedding(
-    model_name="sentence-transformers/all-MiniLM-L6-v2"
-)
-
-if not os.path.exists("storage"):
-    raise RuntimeError(
-        "Storage folder not found. Run update_index.py first."
-    )
-
-storage_context = StorageContext.from_defaults(
-    persist_dir="storage"
-)
-
-index = load_index_from_storage(
-    storage_context,
-    embed_model=embed_model
-)
+# STEP 3: Authentication
+security = HTTPBearer(auto_error=False)
 
 
-# STEP 4: Define question format
+class RegisterRequest(BaseModel):
+    username: str
+    password: str
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
 class Question(BaseModel):
     question: str
 
 
-# STEP 5: Create home endpoint
+def get_current_user(
+    credentials: HTTPAuthorizationCredentials = Depends(security)
+):
+    if not credentials:
+        raise HTTPException(
+            status_code=401,
+            detail="Please log in first."
+        )
+
+    user_id = get_user_from_token(credentials.credentials)
+
+    if user_id is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired session."
+        )
+
+    return user_id
+
+
+@app.post("/register")
+def register(request: RegisterRequest):
+
+    success, message = register_user(
+        request.username,
+        request.password
+    )
+
+    if not success:
+        raise HTTPException(
+            status_code=400,
+            detail=message
+        )
+
+    return {"message": message}
+
+
+@app.post("/login")
+def login(request: LoginRequest):
+
+    token = login_user(
+        request.username,
+        request.password
+    )
+
+    if token is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Incorrect username or password."
+        )
+
+    return {
+        "message": "Login successful!",
+        "access_token": token,
+        "token_type": "bearer"
+    }
+
+
+@app.get("/me")
+def get_me(user_id: int = Depends(get_current_user)):
+
+    return {
+        "message": "You are authenticated!",
+        "user_id": user_id
+    }
+
+
+# STEP 4: Initialize embedding model
+embed_model = HuggingFaceEmbedding(
+    model_name="sentence-transformers/all-MiniLM-L6-v2"
+)
+
+
+# STEP 5: Create separate folders and indexes for each user
+def get_user_paths(user_id):
+
+    user_folder = os.path.join("users", str(user_id))
+
+    data_folder = os.path.join(user_folder, "data")
+    storage_folder = os.path.join(user_folder, "storage")
+
+    os.makedirs(data_folder, exist_ok=True)
+
+    return data_folder, storage_folder
+
+
+def get_user_index(user_id):
+
+    data_folder, storage_folder = get_user_paths(user_id)
+
+    if not os.path.exists(storage_folder):
+        return None
+
+    storage_context = StorageContext.from_defaults(
+        persist_dir=storage_folder
+    )
+
+    index = load_index_from_storage(
+        storage_context,
+        embed_model=embed_model
+    )
+
+    return index
+
+
+# STEP 6: Home endpoint
 @app.get("/")
 def home():
+
     return {
         "message": "Welcome to ASTU Study Companion API!"
     }
 
 
-# STEP 6: Create question endpoint
+# STEP 7: Ask questions using only the logged-in student's documents
 @app.post("/ask")
-def ask_question(data: Question):
+def ask_question(
+    data: Question,
+    user_id: int = Depends(get_current_user)
+):
 
     query = data.question.strip()
 
@@ -92,6 +202,16 @@ def ask_question(data: Question):
         )
 
     try:
+
+        index = get_user_index(user_id)
+
+        if index is None:
+            return {
+                "question": query,
+                "answer": "You have not uploaded any study materials yet.",
+                "sources": []
+            }
+
         retriever = index.as_retriever(
             similarity_top_k=3
         )
@@ -100,6 +220,7 @@ def ask_question(data: Question):
 
         if not results:
             return {
+                "question": query,
                 "answer": "The study materials do not contain enough information.",
                 "sources": []
             }
@@ -110,7 +231,8 @@ def ask_question(data: Question):
         for i, result in enumerate(results, start=1):
 
             filename = result.node.metadata.get(
-                "file_name", "Unknown file"
+                "file_name",
+                "Unknown file"
             )
 
             context += (
@@ -159,26 +281,30 @@ ANSWER:
         }
 
     except Exception as error:
+
         raise HTTPException(
             status_code=500,
             detail=f"Failed to generate answer: {str(error)}"
         )
 
-# STEP 8: Upload study documents
+
+# STEP 8: Upload documents to the logged-in student's folder
 @app.post("/upload")
-async def upload_document(file: UploadFile = File(...)):
+async def upload_document(
+    file: UploadFile = File(...),
+    user_id: int = Depends(get_current_user)
+):
 
     filename = file.filename or ""
     extension = os.path.splitext(filename)[1].lower()
 
-    # Allow only PDF and TXT files
     if extension not in [".pdf", ".txt"]:
         raise HTTPException(
             status_code=400,
             detail="Only PDF and TXT files are supported."
         )
 
-    contents = await file.read()
+    contents = await file.read(20 * 1024 * 1024 + 1)
 
     if not contents:
         raise HTTPException(
@@ -192,19 +318,18 @@ async def upload_document(file: UploadFile = File(...)):
             detail="File size must not exceed 20 MB."
         )
 
-    os.makedirs("data", exist_ok=True)
+    data_folder, storage_folder = get_user_paths(user_id)
 
-    # Create a unique filename
     original_name = os.path.basename(filename)
     saved_name = f"{uuid.uuid4().hex}_{original_name}"
-    file_path = os.path.join("data", saved_name)
+
+    file_path = os.path.join(data_folder, saved_name)
 
     try:
-        # Save uploaded file
+
         with open(file_path, "wb") as f:
             f.write(contents)
 
-        # Read the document
         documents = SimpleDirectoryReader(
             input_files=[file_path]
         ).load_data()
@@ -212,13 +337,26 @@ async def upload_document(file: UploadFile = File(...)):
         if not documents:
             raise ValueError("No readable content found.")
 
-        # Add document to existing index
-        for document in documents:
-            index.insert(document)
+        # Load this student's existing index
+        index = get_user_index(user_id)
 
-        # Save updated index
+        if index is None:
+
+            # Create the student's first index
+            index = VectorStoreIndex.from_documents(
+                documents,
+                embed_model=embed_model
+            )
+
+        else:
+
+            # Add documents only to this student's index
+            for document in documents:
+                index.insert(document)
+
+        # Save this student's index
         index.storage_context.persist(
-            persist_dir="storage"
+            persist_dir=storage_folder
         )
 
         return {
@@ -236,86 +374,3 @@ async def upload_document(file: UploadFile = File(...)):
             status_code=500,
             detail=f"Document processing failed: {str(error)}"
         )
-
-
-
-
-
-
-
-
-
-
-
-security = HTTPBearer(auto_error=False)
-
-
-class RegisterRequest(BaseModel):
-    username: str
-    password: str
-
-
-class LoginRequest(BaseModel):
-    username: str
-    password: str
-
-
-def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(security)
-):
-    if not credentials:
-        raise HTTPException(
-            status_code=401,
-            detail="Please log in first."
-        )
-
-    user_id = get_user_from_token(credentials.credentials)
-
-    if user_id is None:
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid or expired session."
-        )
-
-    return user_id
-
-
-@app.post("/register")
-def register(request: RegisterRequest):
-    success, message = register_user(
-        request.username,
-        request.password
-    )
-
-    if not success:
-        raise HTTPException(status_code=400, detail=message)
-
-    return {"message": message}
-
-
-@app.post("/login")
-def login(request: LoginRequest):
-    token = login_user(
-        request.username,
-        request.password
-    )
-
-    if token is None:
-        raise HTTPException(
-            status_code=401,
-            detail="Incorrect username or password."
-        )
-
-    return {
-        "message": "Login successful!",
-        "access_token": token,
-        "token_type": "bearer"
-    }
-
-
-@app.get("/me")
-def get_me(user_id: int = Depends(get_current_user)):
-    return {
-        "message": "You are authenticated!",
-        "user_id": user_id
-    }
