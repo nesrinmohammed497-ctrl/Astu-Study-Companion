@@ -45,14 +45,23 @@ app = FastAPI(
     version="1.0.0"
 )
 
+FRONTEND_URL = os.getenv("FRONTEND_URL", "").rstrip("/")
+
+ALLOWED_ORIGINS = [
+    "http://localhost:5173",
+    "http://localhost:8501",
+]
+
+if FRONTEND_URL:
+    ALLOWED_ORIGINS.append(FRONTEND_URL)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:8501"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
 
 # STEP 3: Authentication
 security = HTTPBearer(auto_error=False)
@@ -284,8 +293,7 @@ ANSWER:
 
         raise HTTPException(
             status_code=500,
-            detail=f"Failed to generate answer: {str(error)}"
-        )
+            detail="Unable to generate an answer. Please try again."        )
 
 
 # STEP 8: Upload documents to the logged-in student's folder
@@ -372,5 +380,4 @@ async def upload_document(
 
         raise HTTPException(
             status_code=500,
-            detail=f"Document processing failed: {str(error)}"
-        )
+            detail="Document processing failed. Please check the file and try again."        )
