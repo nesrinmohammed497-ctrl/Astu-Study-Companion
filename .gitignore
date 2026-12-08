@@ -1,7 +1,10 @@
 .env
+.venv/
 venv/
 __pycache__/
 *.pyc
 users/
-chat_history*.json
 users.db
+data/
+storage/
+chat_history*.json
