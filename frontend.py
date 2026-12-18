@@ -496,7 +496,10 @@ div[role="alert"]:has([data-testid="stAlertContentInfo"]) {
 # ------------------------------------------------------------------
 # CONSTANTS
 # ------------------------------------------------------------------
-API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+API_BASE_URL = st.secrets.get(
+    "API_BASE_URL",
+    os.getenv("API_BASE_URL", "http://127.0.0.1:8000")
+).rstrip("/")
 BACKEND_URL = f"{API_BASE_URL}/ask"
 
 # (icon, title, short description, full question sent to the backend)
