@@ -8,3 +8,4 @@ llama-index-core==0.14.26
 llama-index-readers-file==0.8.0
 pypdf==6.21.4
 llama-index-embeddings-google-genai
+supabase==2.34.3

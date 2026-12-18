@@ -1,37 +1,23 @@
 
-import sqlite3
+import os
 import hashlib
 import secrets
 import time
 
-DATABASE = "users.db"
+from dotenv import load_dotenv
+from supabase import create_client
+
+load_dotenv()
+
+SUPABASE_URL = os.getenv("SUPABASE_URL")
+SUPABASE_SECRET_KEY = os.getenv("SUPABASE_SECRET_KEY")
+
+if not SUPABASE_URL or not SUPABASE_SECRET_KEY:
+    raise ValueError("Supabase credentials are missing.")
+
+supabase = create_client(SUPABASE_URL, SUPABASE_SECRET_KEY)
+
 TOKEN_EXPIRY = 7 * 24 * 60 * 60
-
-
-def get_connection():
-    return sqlite3.connect(DATABASE)
-
-
-def initialize_database():
-    with get_connection() as connection:
-
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT UNIQUE NOT NULL,
-                password_hash TEXT NOT NULL,
-                salt TEXT NOT NULL
-            )
-        """)
-
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS sessions (
-                token_hash TEXT PRIMARY KEY,
-                user_id INTEGER NOT NULL,
-                expires_at INTEGER NOT NULL,
-                FOREIGN KEY(user_id) REFERENCES users(id)
-            )
-        """)
 
 
 def hash_password(password, salt):
@@ -44,7 +30,6 @@ def hash_password(password, salt):
 
 
 def register_user(username, password):
-
     username = username.strip().lower()
 
     if len(username) < 3:
@@ -57,91 +42,78 @@ def register_user(username, password):
     password_hash = hash_password(password, salt)
 
     try:
-        with get_connection() as connection:
-            connection.execute(
-                """
-                INSERT INTO users (username, password_hash, salt)
-                VALUES (?, ?, ?)
-                """,
-                (username, password_hash, salt)
-            )
+        supabase.table("users").insert({
+            "username": username,
+            "password_hash": password_hash,
+            "salt": salt
+        }).execute()
 
         return True, "Account created successfully!"
 
-    except sqlite3.IntegrityError:
-        return False, "Username already exists."
+    except Exception as error:
+        if "23505" in str(error) or "duplicate key" in str(error).lower():
+            return False, "Username already exists."
+        raise
 
 
 def login_user(username, password):
-
     username = username.strip().lower()
 
-    with get_connection() as connection:
+    result = (
+        supabase.table("users")
+        .select("id, password_hash, salt")
+        .eq("username", username)
+        .limit(1)
+        .execute()
+    )
 
-        user = connection.execute(
-            """
-            SELECT id, password_hash, salt
-            FROM users
-            WHERE username = ?
-            """,
-            (username,)
-        ).fetchone()
-
-    if not user:
+    if not result.data:
         return None
 
-    user_id, stored_hash, salt = user
+    user = result.data[0]
 
-    entered_hash = hash_password(password, salt)
+    entered_hash = hash_password(password, user["salt"])
 
-    if not secrets.compare_digest(entered_hash, stored_hash):
+    if not secrets.compare_digest(
+        entered_hash,
+        user["password_hash"]
+    ):
         return None
 
     token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(token.encode()).hexdigest()
     expiry = int(time.time()) + TOKEN_EXPIRY
 
-    with get_connection() as connection:
-        connection.execute(
-            """
-            INSERT INTO sessions (token_hash, user_id, expires_at)
-            VALUES (?, ?, ?)
-            """,
-            (token_hash, user_id, expiry)
-        )
+    supabase.table("sessions").insert({
+        "token_hash": token_hash,
+        "user_id": user["id"],
+        "expires_at": expiry
+    }).execute()
 
     return token
 
 
 def get_user_from_token(token):
-
     token_hash = hashlib.sha256(token.encode()).hexdigest()
 
-    with get_connection() as connection:
+    result = (
+        supabase.table("sessions")
+        .select("user_id, expires_at")
+        .eq("token_hash", token_hash)
+        .limit(1)
+        .execute()
+    )
 
-        session = connection.execute(
-            """
-            SELECT user_id, expires_at
-            FROM sessions
-            WHERE token_hash = ?
-            """,
-            (token_hash,)
-        ).fetchone()
-
-    if not session:
+    if not result.data:
         return None
 
-    user_id, expiry = session
+    session = result.data[0]
 
-    if expiry < int(time.time()):
-        with get_connection() as connection:
-            connection.execute(
-                "DELETE FROM sessions WHERE token_hash = ?",
-                (token_hash,)
-            )
+    if session["expires_at"] < int(time.time()):
+        supabase.table("sessions").delete().eq(
+            "token_hash", token_hash
+        ).execute()
+
         return None
 
-    return user_id
-
-
-initialize_database()
+    return session["user_id"]

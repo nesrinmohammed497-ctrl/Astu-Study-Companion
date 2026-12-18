@@ -8,3 +8,11 @@ users.db
 data/
 storage/
 chat_history*.json
+.env
+.env.*
+!.env.example
+venv/
+__pycache__/
+*.pyc
+users/
+*.db

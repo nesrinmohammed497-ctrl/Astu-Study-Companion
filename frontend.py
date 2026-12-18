@@ -543,60 +543,106 @@ def notice(kind, text):
 # ------------------------------------------------------------------
 # HISTORY STORAGE (one file per student, next to this script)
 # ------------------------------------------------------------------
+
+# ------------------------------------------------------------------
+# HISTORY STORAGE (Supabase through FastAPI)
+# ------------------------------------------------------------------
+def auth_headers():
+    return {
+        "Authorization": f"Bearer {st.session_state.token}"
+    }
+
+
 def load_history():
     try:
-        with open(get_history_file(), "r", encoding="utf-8") as f:
-            data = json.load(f)
-            return data if isinstance(data, list) else []
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        response = requests.get(
+            f"{API_BASE_URL}/conversations",
+            headers=auth_headers(),
+            timeout=30,
+        )
+        response.raise_for_status()
+
+        conversations = response.json()
+
+        for conversation in conversations:
+            conversation["updated"] = conversation.get(
+                "updated_at", conversation.get("created_at", "")
+            )
+
+        return conversations
+
+    except requests.exceptions.RequestException as error:
+        st.error(f"Could not load saved conversations: {error}")
         return []
 
 
-def write_history(conversations):
-    try:
-        history_file = get_history_file()
-        tmp = history_file.with_suffix(".tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(conversations, f, ensure_ascii=False, indent=2)
-        tmp.replace(history_file)
-    except OSError as error:
-        st.warning(f"Could not save chat history: {error}")
-
-
 def new_chat_id():
-    return uuid.uuid4().hex
+    return str(uuid.uuid4())
 
 
 def conversation_title(messages):
-    first_question = next((m["content"] for m in messages if m["role"] == "user"), "New chat")
+    first_question = next(
+        (m["content"] for m in messages if m["role"] == "user"),
+        "New chat"
+    )
     title = first_question.strip().replace("\n", " ")
     return title[:40] + "…" if len(title) > 40 else title
 
 
 def save_current_conversation():
-    """Save (or update) the current conversation in the history file."""
+    """Save the current conversation to Supabase through the backend."""
     messages = st.session_state.messages
+
     if not messages:
         return
 
-    title = conversation_title(messages)
-    conversations = st.session_state.conversations
-    existing = next((c for c in conversations if c["id"] == st.session_state.current_id), None)
+    conversation = {
+        "id": st.session_state.current_id,
+        "title": conversation_title(messages),
+        "messages": messages,
+    }
 
-    if existing:
-        existing["messages"] = messages
-        existing["title"] = title
-        existing["updated"] = datetime.now().isoformat()
-    else:
-        conversations.append({
-            "id": st.session_state.current_id,
-            "title": title,
-            "updated": datetime.now().isoformat(),
-            "messages": messages,
-        })
+    try:
+        response = requests.post(
+            f"{API_BASE_URL}/conversations",
+            json=conversation,
+            headers=auth_headers(),
+            timeout=30,
+        )
+        response.raise_for_status()
 
-    conversations.sort(key=lambda c: c.get("updated", ""), reverse=True)
-    write_history(conversations)
+        saved = response.json().get("data", [])
+
+        updated_at = (
+            saved[0].get("updated_at", datetime.now().isoformat())
+            if saved else datetime.now().isoformat()
+        )
+
+        existing = next(
+            (
+                c for c in st.session_state.conversations
+                if c["id"] == conversation["id"]
+            ),
+            None,
+        )
+
+        local_conversation = {
+            **conversation,
+            "updated": updated_at,
+        }
+
+        if existing:
+            existing.update(local_conversation)
+        else:
+            st.session_state.conversations.append(local_conversation)
+
+        st.session_state.conversations.sort(
+            key=lambda c: c.get("updated", ""),
+            reverse=True,
+        )
+
+    except requests.exceptions.RequestException as error:
+        st.error(f"Could not save conversation: {error}")
 
 
 def start_new_conversation():
@@ -607,20 +653,37 @@ def start_new_conversation():
 
 def open_conversation(conv_id):
     save_current_conversation()
-    conv = next((c for c in st.session_state.conversations if c["id"] == conv_id), None)
+
+    conv = next(
+        (c for c in st.session_state.conversations if c["id"] == conv_id),
+        None,
+    )
+
     if conv:
         st.session_state.current_id = conv["id"]
-        st.session_state.messages = list(conv["messages"])
+        st.session_state.messages = list(conv.get("messages", []))
 
 
 def delete_conversation(conv_id):
-    st.session_state.conversations = [
-        c for c in st.session_state.conversations if c["id"] != conv_id
-    ]
-    write_history(st.session_state.conversations)
-    if conv_id == st.session_state.current_id:
-        st.session_state.current_id = new_chat_id()
-        st.session_state.messages = []
+    try:
+        response = requests.delete(
+            f"{API_BASE_URL}/conversations/{conv_id}",
+            headers=auth_headers(),
+            timeout=30,
+        )
+        response.raise_for_status()
+
+        st.session_state.conversations = [
+            c for c in st.session_state.conversations
+            if c["id"] != conv_id
+        ]
+
+        if conv_id == st.session_state.current_id:
+            st.session_state.current_id = new_chat_id()
+            st.session_state.messages = []
+
+    except requests.exceptions.RequestException as error:
+        st.error(f"Could not delete conversation: {error}")
 
 
 def conversation_as_text():
@@ -1119,10 +1182,4 @@ if question:
                     f"⚠️ Backend connection failed. Make sure the server is running "
                     f"on {API_BASE_URL}.\n\nDetails: {error}"
                 )
-            except requests.exceptions.RequestException as error:
-
-                save_current_conversation()
-                st.error(
-                    f"⚠️ Backend connection failed. Make sure the server is running "
-                    f"on {API_BASE_URL}.\n\nDetails: {error}"
-                )
+       

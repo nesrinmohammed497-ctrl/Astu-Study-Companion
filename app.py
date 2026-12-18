@@ -8,6 +8,7 @@ import shutil
 import json
 import time
 import threading
+from conversations import router as conversations_router
 
 from llama_index.core.node_parser import SentenceSplitter
 
@@ -57,6 +58,7 @@ app = FastAPI(
     description="Private RAG-powered AI study assistant with Agent Mode",
     version="2.0.0"
 )
+app.include_router(conversations_router)
 
 FRONTEND_URL = os.getenv("FRONTEND_URL", "").rstrip("/")
 
