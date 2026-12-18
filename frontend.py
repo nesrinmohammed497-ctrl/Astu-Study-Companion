@@ -817,6 +817,8 @@ if "uploaded_docs" not in st.session_state:
     st.session_state.uploaded_docs = []
 if "uploader_key" not in st.session_state:
     st.session_state.uploader_key = 0
+if "agent_mode" not in st.session_state:
+    st.session_state.agent_mode = "Study Chat"
 
 # ------------------------------------------------------------------
 # SIDEBAR
@@ -831,7 +833,6 @@ with st.sidebar:
         </div>
         """
     )
-
     ui(
         f"""
         <div class="user-chip">
@@ -841,6 +842,15 @@ with st.sidebar:
         </div>
         """
     )
+    st.markdown("### 🤖 Assistant Mode")
+    st.session_state.agent_mode = st.radio(
+    "Choose how the assistant works:",
+    ["Study Chat", "Agent Mode"],
+    key="assistant_mode_selector"
+    )
+
+
+
 
     if st.button("✨  New conversation", key="new_chat", type="primary", use_container_width=True):
         start_new_conversation()
@@ -1038,6 +1048,11 @@ for message in st.session_state.messages:
     with st.chat_message(message["role"], avatar=avatar):
         st.markdown(message["content"])
 
+        if message.get("tools_used"):
+            with st.expander("🤖 Agent activity"):
+                for tool in message["tools_used"]:
+                    st.write("•", tool)
+
         if message.get("sources"):
             render_sources(message["sources"])
 
@@ -1052,9 +1067,28 @@ if question:
 
             try:
 
+                is_agent = st.session_state.agent_mode == "Agent Mode"
+
+                endpoint = (
+                    f"{API_BASE_URL}/agent"
+                    if is_agent
+                    else BACKEND_URL
+                )
+
+                request_data = {"question": question}
+
+                if is_agent:
+                    request_data["history"] = [
+                        {
+                            "role": message["role"],
+                            "content": message["content"]
+                        }
+                        for message in st.session_state.messages[:-1]
+                    ]
+
                 response = requests.post(
-                    BACKEND_URL,
-                    json={"question": question},
+                    endpoint,
+                    json=request_data,
                     headers={
                         "Authorization": f"Bearer {st.session_state.token}"
                     },
@@ -1066,17 +1100,25 @@ if question:
                 result = response.json()
 
                 answer = result["answer"]
-                sources = result["sources"]
+                sources = result.get("sources", [])
+                tools_used = result.get("tools_used", [])
 
                 st.session_state.messages.append({
                     "role": "assistant",
                     "content": answer,
-                    "sources": sources
+                    "sources": sources,
+                    "tools_used": tools_used
                 })
-
                 save_current_conversation()
                 st.rerun()
+            except requests.exceptions.RequestException as error:
 
+                save_current_conversation()
+
+                st.error(
+                    f"⚠️ Backend connection failed. Make sure the server is running "
+                    f"on {API_BASE_URL}.\n\nDetails: {error}"
+                )
             except requests.exceptions.RequestException as error:
 
                 save_current_conversation()
